@@ -1,0 +1,107 @@
+# CI — Lab 2 단계 (보충자료 54~56). PR 마다 backend(3.13 · 3.14) · client 검사 → docker 빌드 · 스모크 테스트
+# 브랜치 보호 필수 검사(contexts): backend (3.13) · backend (3.14) · client · docker
+# Lab 3 에서 Lab3_보안하드닝/files/.github/workflows/ci.yml (SHA 고정 · 최소 권한) 으로 교체한다.
+# paths 필터를 쓰지 않는다 — 필수 검사가 실행되지 않으면 PR 이 영원히 대기한다.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read                    # Lab 3: permissions: {} + job 별로 바꾼다
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]    # Dockerfile 은 3.14
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Lint (ruff)                # 규칙 · 예외는 backend/pyproject.toml [tool.ruff]
+        run: ruff check . --output-format github
+      - name: Test with coverage         # 측정 범위는 [tool.coverage.run] (postgres.py 제외)
+        run: |
+          set -o pipefail
+          python -m pytest --cov --cov-report=term-missing --cov-report=xml \
+                 --cov-fail-under=80 | tee pytest.txt
+      - name: Write job summary
+        if: always()
+        env:
+          PYV: ${{ matrix.python }}
+        run: |
+          {
+            echo "## backend 테스트 결과 (Python $PYV)"
+            echo '```'
+            tail -n 15 pytest.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.python }}
+          path: backend/coverage.xml
+
+  client:
+    name: client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"             # Dockerfile 의 node:22-slim
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci --ignore-scripts     # lock 그대로 · 설치 스크립트 차단 (공급망)
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build               # tsc -b + vite build → backend/src/static 으로 복사
+
+  docker:
+    name: docker
+    needs: [backend, client]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build final image (test 스테이지의 pytest 포함)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: final
+          push: false
+          load: true
+          tags: todo-app:ci
+      - name: Smoke test
+        run: |
+          docker run -d --name todo -p 3000:3000 todo-app:ci
+          for i in $(seq 1 20); do
+            curl -fsS http://localhost:3000/api/greeting && exit 0
+            sleep 1
+          done
+          docker logs todo; exit 1
