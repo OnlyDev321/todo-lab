@@ -21,7 +21,7 @@ ITEMS = [
 @pytest.mark.asyncio
 async def test_it_gets_items_correctly():
     with patch("src.persistence.get_items", new_callable=AsyncMock, return_value=ITEMS) as mock_get:
-        result = await get_items()
+        result = await get_items(None)
 
         assert mock_get.call_count == 1
         assert result == ITEMS
@@ -48,6 +48,39 @@ async def test_get_items_passes_search_query():
 
         assert response.status_code == 200
         mock_get.assert_called_once_with("milk", None, None)
+
+
+@pytest.mark.asyncio
+async def test_get_items_normalizes_whitespace_query():
+    with patch("src.persistence.get_items", new_callable=AsyncMock, return_value=ITEMS) as mock_get:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get("/api/items", params={"q": "   "})
+
+        assert response.status_code == 200
+        assert response.json() == ITEMS
+        mock_get.assert_called_once_with(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_get_items_normalizes_empty_query():
+    with patch("src.persistence.get_items", new_callable=AsyncMock, return_value=ITEMS) as mock_get:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get("/api/items", params={"q": ""})
+
+        assert response.status_code == 200
+        assert response.json() == ITEMS
+        mock_get.assert_called_once_with(None, None, None)
+
+
+def test_get_items_documents_partial_search_query():
+    parameter = next(
+        parameter
+        for parameter in app.openapi()["paths"]["/api/items"]["get"]["parameters"]
+        if parameter["name"] == "q"
+    )
+    assert "일부 문자열" in parameter["description"]
 
 
 @pytest.mark.asyncio
