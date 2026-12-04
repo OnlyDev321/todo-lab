@@ -126,12 +126,13 @@ async def test_it_can_search_items_by_name():
     await db.store_item({**ITEM, "id": "1", "name": "Buy Milk"})
     await db.store_item({**ITEM, "id": "2", "name": "Write report"})
     await db.store_item({**ITEM, "id": "3", "name": "우유 사기"})
+    await db.store_item({**ITEM, "id": "4", "name": "Milkshake"})
 
-    assert [i["id"] for i in await db.get_items("milk")] == ["1"]
+    assert {i["id"] for i in await db.get_items("milk")} == {"1", "4"}
     assert [i["id"] for i in await db.get_items("우유")] == ["3"]
     assert await db.get_items("nothing") == []
     # 빈 검색어는 전체 목록
-    assert len(await db.get_items("  ")) == 3
+    assert len(await db.get_items("  ")) == 4
 
 
 @pytest.mark.asyncio

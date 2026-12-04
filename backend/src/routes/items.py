@@ -12,7 +12,10 @@ router = APIRouter(tags=["items"])
 @router.get("/api/items", response_model=List[Item])
 @router.get("/items", response_model=List[Item], include_in_schema=False)
 async def get_items(
-    q: Optional[str] = None,
+    q: Optional[str] = Query(
+        default=None,
+        description="이름에 포함된 일부 문자열. 생략하거나 공백만 보내면 전체 항목을 반환합니다.",
+    ),
     category: Optional[Category] = None,
     registered: Optional[bool] = None,
 ):
@@ -22,7 +25,8 @@ async def get_items(
     - category: 해당 분류의 항목만
     - registered: true 면 등록된 항목, false 면 미등록(작업 중) 항목만
     """
-    items = await db.get_items(q, category, registered)
+    search = q.strip() if q and q.strip() else None
+    items = await db.get_items(search, category, registered)
     return items
 
 
