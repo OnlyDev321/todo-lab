@@ -1,7 +1,7 @@
 # CI — Lab 2 단계 (보충자료 54~56). PR 마다 backend(3.13 · 3.14) · client 검사 → docker 빌드 · 스모크 테스트
 # 브랜치 보호 필수 검사(contexts): backend (3.13) · backend (3.14) · client · docker
 # backend matrix jobs also run the MySQL 9.3 persistence integration tests.
-# Lab 3 에서 Lab3_보안하드닝/files/.github/workflows/ci.yml (SHA 고정 · 최소 권한) 으로 교체한다.
+# SHA 고정 · 최소 권한 · checkout 자격증명 지속 사용 금지 (Lab 3).
 # paths 필터를 쓰지 않는다 — 필수 검사가 실행되지 않으면 PR 이 영원히 대기한다.
 name: CI
 
@@ -11,8 +11,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read                    # Lab 3: permissions: {} + job 별로 바꾼다
+permissions: {}                     # 워크플로 기본 권한 없음; 필요한 권한은 각 job 에 지정
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,6 +22,8 @@ jobs:
     name: backend (${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     services:
       mysql:
         image: mysql:9.3
@@ -46,8 +47,9 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -79,7 +81,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage artifact
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-${{ matrix.python }}
           path: backend/coverage.xml
@@ -88,12 +90,15 @@ jobs:
     name: client
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: "22"             # Dockerfile 의 node:22-slim
           cache: npm
@@ -108,11 +113,14 @@ jobs:
     needs: [backend, client]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       - name: Build final image (test 스테이지의 pytest 포함)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           target: final
