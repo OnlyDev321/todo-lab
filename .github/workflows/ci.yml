@@ -51,7 +51,7 @@ concurrency:
 env:
   # 태그(:xxx) 없이 이름만. Config 저장소의 이미지 이름과 정확히 같아야 한다
   #   Kustomize: overlays/*/kustomization.yaml 의 images[].name   Helm: charts/todo-app/values.yaml 의 image.repository
-  IMAGE: ghcr.io/OnlyDev321/todo-lab
+  IMAGE: ghcr.io/onlydev321/todo-lab
   # 승격 대상 Config 저장소 — **하나만** 활성화 (구조는 promote 의 Update 단계가 자동 판별: envs/<env>/values.yaml = Helm, overlays/<env> = Kustomize)
   #   이 값은 Argo CD(argocd/config-switch.yaml)도 읽는다 → 바꿔서 main 에 push 하면 클러스터의 앱이 전환된다:
   #     비활성 저장소의 앱(todo-<저장소>-dev|stg|prod)은 삭제되고, 활성 저장소의 앱이 생성된다 (dev 는 자동 기동)
