@@ -1,7 +1,9 @@
 import os
-from . import sqlite, postgres
+from . import mysql, postgres, sqlite
 
-if os.getenv("POSTGRES_HOST") or os.getenv("POSTGRES_HOST_FILE"):
+if os.getenv("MYSQL_HOST") or os.getenv("MYSQL_HOST_FILE"):
+    _backend = mysql
+elif os.getenv("POSTGRES_HOST") or os.getenv("POSTGRES_HOST_FILE"):
     _backend = postgres
 else:
     _backend = sqlite
