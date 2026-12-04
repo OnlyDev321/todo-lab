@@ -208,6 +208,12 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Load image
         run: docker load -i "$RUNNER_TEMP/image.tar"
+      - name: Verify non-root UID can import the MySQL driver
+        env:
+          REF: ${{ env.IMAGE }}:${{ github.sha }}
+        run: >-
+          docker run --rm --user 10001:10001 --entrypoint python "$REF"
+          -c 'import aiomysql, getpass; assert getpass.getuser() == "app", getpass.getuser()'
       - name: Smoke test
         env:
           REF: ${{ env.IMAGE }}:${{ github.sha }}
