@@ -1,29 +1,95 @@
-# CI — Lab 2 단계 (보충자료 54~56). PR 마다 backend(3.13 · 3.14) · client 검사 → docker 빌드 · 스모크 테스트
-# 브랜치 보호 필수 검사(contexts): backend (3.13) · backend (3.14) · client · docker
-# backend matrix jobs also run the MySQL 9.3 persistence integration tests.
-# SHA 고정 · 최소 권한 · checkout 자격증명 지속 사용 금지 (Lab 3).
+# CI → Publish → Promote — ci.yml + build-and-promote.yml 을 하나로 합친 워크플로 (보충자료 Lab 2 · 3 · 4)
+#
+#   check-inputs ─▶ backend (3.13 · 3.14) ─┐
+#                ─▶ client ────────────────┴─▶ docker ─▶ publish ─▶ promote
+#                   (검사)                       (빌드 1회 + 스모크)   (ghcr push)  (Config 저장소 PR)
+#
+# 이벤트별 동작
+#   pull_request          : backend · client · docker 만 (필수 검사). 이미지 push · 승격 없음
+#   push (main)           : 전부. 테스트 · 스모크를 통과한 "바로 그 이미지" 를 push → dev 승격 PR
+#   workflow_dispatch
+#     image_tag 비움       : push(main) 과 같음 (target_env 는 dev 만 허용)
+#     image_tag=<SHA>      : 검사 · 빌드 없이 promote 만 → target_env(stg · prod) 승격 PR
+#
+# 이 파일을 쓰면 ci.yml · build-and-promote.yml 은 삭제한다 (같이 두면 같은 push 에 중복 실행).
+# 브랜치 보호 필수 검사(contexts): backend (3.13) · backend (3.14) · client · docker — ci.yml 과 이름이 같다.
 # paths 필터를 쓰지 않는다 — 필수 검사가 실행되지 않으면 PR 이 영원히 대기한다.
-name: CI
+#
+# 필요한 설정 (Settings → Secrets and variables → Actions)
+#   - GITHUB_TOKEN (자동)        : ghcr.io push — publish job 의 packages: write
+#   - secrets.CONFIG_REPO_TOKEN  : env.CONFIG_REPO 저장소 전용 Fine-grained PAT (저장소를 바꾸면 PAT 대상도 추가)
+#                                  (Contents · Pull requests = Read and write, 만료 90일 등)
+#   - vars.GCP_WIF_PROVIDER      : (선택) projects/<번호>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#   - vars.GCP_SERVICE_ACCOUNT   : (선택) <sa>@<project>.iam.gserviceaccount.com — 저장소에 roles/artifactregistry.writer
+#                                  둘 다 있으면 publish 가 GCP Artifact Registry 에도 push (키 파일 · Secret 불필요)
+name: CI · Publish · Promote
 
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target_env:
+        description: 승격 대상 환경
+        type: choice
+        options: [dev, stg, prod]
+        default: dev
+      image_tag:
+        description: 승격할 기존 이미지 태그 (커밋 SHA). 비우면 현재 커밋을 검사 · 빌드해 dev 로 승격
+        type: string
+        required: false
+        default: ""
 
-permissions: {}                     # 워크플로 기본 권한 없음; 필요한 권한은 각 job 에 지정
+permissions: {}                     # 워크플로 기본: 권한 없음 → job 별로 필요한 것만
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # PR 은 새 커밋이 오면 이전 실행 취소. main · 수동 실행은 승격이 순서대로 되도록 취소하지 않고 대기
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # 태그(:xxx) 없이 이름만. Config 저장소의 이미지 이름과 정확히 같아야 한다
+  #   Kustomize: overlays/*/kustomization.yaml 의 images[].name   Helm: charts/todo-app/values.yaml 의 image.repository
+  IMAGE: ghcr.io/OnlyDev321/todo-lab
+  # 승격 대상 Config 저장소 — **하나만** 활성화 (구조는 promote 의 Update 단계가 자동 판별: envs/<env>/values.yaml = Helm, overlays/<env> = Kustomize)
+  #   이 값은 Argo CD(argocd/config-switch.yaml)도 읽는다 → 바꿔서 main 에 push 하면 클러스터의 앱이 전환된다:
+  #     비활성 저장소의 앱(todo-<저장소>-dev|stg|prod)은 삭제되고, 활성 저장소의 앱이 생성된다 (dev 는 자동 기동)
+  #CONFIG_REPO: OnlyDev321/todo-lab-config_kustomize
+  CONFIG_REPO: OnlyDev321/todo-lab-config_helm
+
+  # GCP Artifact Registry (publish 에서 ghcr 와 같은 이미지를 추가로 push). 승격 대상은 위 IMAGE(ghcr) 그대로
+  GAR_REGISTRY: asia-northeast3-docker.pkg.dev
+  GAR_IMAGE: asia-northeast3-docker.pkg.dev/cs-project-m8ta35ob/todo-lab/todo-lab
 
 jobs:
+  # ── 0. 수동 실행 입력 검사 (PR · push 에서는 건너뜀) ─────────────────────────
+  check-inputs:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      TARGET_ENV: ${{ inputs.target_env }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+    steps:
+      - name: Validate target_env · image_tag
+        run: |
+          if [ -z "$IMAGE_TAG" ]; then
+            # 새 빌드는 dev 에만 — stg · prod 에는 dev 에서 검증한 이미지만 올린다
+            [ "$TARGET_ENV" = "dev" ] || { echo "::error::${TARGET_ENV} 승격에는 dev 에서 검증한 image_tag(커밋 SHA)가 필요합니다"; exit 1; }
+          else
+            [[ "$IMAGE_TAG" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::image_tag 는 커밋 SHA 여야 합니다: '$IMAGE_TAG'"; exit 1; }
+          fi
+
+  # ── 1. 검사 (ci.yml 과 동일) ─────────────────────────────────────────────────
   backend:
     name: backend (${{ matrix.python }})
+    needs: check-inputs
+    # check-inputs 가 skipped(PR · push) 여도 실행. 기존 이미지 승격(image_tag 지정)일 때는 건너뜀
+    if: ${{ !cancelled() && needs.check-inputs.result != 'failure' && (github.event_name != 'workflow_dispatch' || inputs.image_tag == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     services:
       mysql:
         image: mysql:9.3
@@ -39,6 +105,8 @@ jobs:
           --health-timeout=5s
           --health-retries=10
           --health-start-period=30s
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +144,7 @@ jobs:
           {
             echo "## backend 테스트 결과 (Python $PYV)"
             echo '```'
-            tail -n 15 pytest.txt
+            tail -n 15 pytest.txt 2>/dev/null || echo "(테스트가 실행되지 않음 — 앞 단계 로그 확인)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage artifact
@@ -85,9 +153,12 @@ jobs:
         with:
           name: coverage-${{ matrix.python }}
           path: backend/coverage.xml
+          if-no-files-found: ignore      # 앞 단계 실패 시 오해를 부르는 2차 경고 방지
 
   client:
     name: client
+    needs: check-inputs
+    if: ${{ !cancelled() && needs.check-inputs.result != 'failure' && (github.event_name != 'workflow_dispatch' || inputs.image_tag == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -108,13 +179,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run build               # tsc -b + vite build → backend/src/static 으로 복사
 
+  # ── 2. 이미지 빌드 (워크플로 전체에서 단 1회) + 스모크 테스트 ───────────────
   docker:
     name: docker
     needs: [backend, client]
+    # 기본 조건 success() 는 needs 체인 위쪽(check-inputs)이 skipped 여도 같이 skipped 가 된다
+    # → 직접 의존하는 job 의 결과를 명시적으로 확인한다 (둘 다 성공해야 실행)
+    if: ${{ !cancelled() && needs.backend.result == 'success' && needs.client.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: read                    # push 권한 없음 — push 는 publish job 에서
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: { persist-credentials: false }
@@ -125,13 +200,159 @@ jobs:
           context: .
           target: final
           push: false
-          load: true
-          tags: todo-app:ci
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar   # 스모크 테스트 · publish 가 같은 tar 를 쓴다
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Load image
+        run: docker load -i "$RUNNER_TEMP/image.tar"
       - name: Smoke test
+        env:
+          REF: ${{ env.IMAGE }}:${{ github.sha }}
         run: |
-          docker run -d --name todo -p 3000:3000 todo-app:ci
+          docker run -d --name todo -p 3000:3000 "$REF"
           for i in $(seq 1 20); do
             curl -fsS http://localhost:3000/api/greeting && exit 0
             sleep 1
           done
           docker logs todo; exit 1
+      - name: Hand over tested image to publish
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  # ── 3. 검증된 이미지를 그대로 ghcr.io 에 push (재빌드 없음) ────────────────
+  publish:
+    needs: docker
+    if: ${{ !cancelled() && needs.docker.result == 'success' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write                   # ghcr.io push — 이 job 에만
+      id-token: write                   # GCP Workload Identity Federation (OIDC) — 키 파일 없이 GCP 인증
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - run: docker load -i "$RUNNER_TEMP/image.tar"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push (불변 :<SHA> · 움직이는 :main)
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:main"
+          echo "### 게시된 이미지" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$IMAGE:$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # ── 같은 이미지를 GCP Artifact Registry 에도 push (재빌드 없이 태그만 추가) ──
+      # vars.GCP_WIF_PROVIDER · vars.GCP_SERVICE_ACCOUNT 가 없으면 건너뛴다 (ghcr 만 사용하는 실습 환경)
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: gcp
+        if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token    # docker login 용 단기 토큰 (기본 1시간)
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        if: steps.gcp.outcome == 'success'
+        with:
+          registry: ${{ env.GAR_REGISTRY }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp.outputs.access_token }}
+      - name: Push to Artifact Registry (:<SHA> · :main)
+        if: steps.gcp.outcome == 'success'
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          for t in "$SHA" main; do
+            docker tag "$IMAGE:$t" "$GAR_IMAGE:$t"
+            docker push "$GAR_IMAGE:$t"
+          done
+          echo "\`$GAR_IMAGE:$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Artifact Registry 미설정 안내
+        if: steps.gcp.outcome == 'skipped'
+        run: echo "::notice::vars.GCP_WIF_PROVIDER · GCP_SERVICE_ACCOUNT 가 없어 Artifact Registry push 를 건너뜁니다"
+
+  # ── 4. Config 저장소에 승격 PR (클러스터 접근 없음 — Argo CD 가 Pull) ────────
+  promote:
+    needs: [check-inputs, publish]
+    # 방금 publish 한 이미지(push · 수동 새 빌드) 또는 수동 실행으로 지정한 기존 이미지
+    if: ${{ !cancelled() && needs.check-inputs.result != 'failure' && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.image_tag != '')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}                     # GITHUB_TOKEN 을 쓰지 않는다 (CONFIG_REPO_TOKEN 만)
+    env:
+      TARGET_ENV: ${{ inputs.target_env || 'dev' }}
+      IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+    steps:
+      - name: Check image tag
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::image_tag 는 커밋 SHA: '$IMAGE_TAG'"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.CONFIG_REPO }}
+          token: ${{ secrets.CONFIG_REPO_TOKEN }}
+          path: config
+          persist-credentials: false    # 토큰을 .git/config 에 남기지 않음 → push 는 아래에서 gh 로
+      - name: Update image tag (Helm envs/<env>/values.yaml 또는 Kustomize overlays/<env>)
+        working-directory: config
+        run: |
+          if [ -f "envs/${TARGET_ENV}/values.yaml" ]; then
+            # ── Helm: image.tag ──
+            F="envs/${TARGET_ENV}/values.yaml"
+            # 차트 기본값의 이미지 이름과 env.IMAGE 가 다르면 엉뚱한 이미지로 승격되므로 먼저 확인
+            REPO=$(yq '.image.repository' charts/todo-app/values.yaml)
+            # ghcr(env.IMAGE) 또는 Artifact Registry(env.GAR_IMAGE) — 같은 SHA 태그로 둘 다 push 된다
+            if [ "$REPO" != "$IMAGE" ] && [ "$REPO" != "$GAR_IMAGE" ]; then
+              echo "::error file=charts/todo-app/values.yaml::image.repository('${REPO}') 가 env.IMAGE('${IMAGE}') · env.GAR_IMAGE('${GAR_IMAGE}') 어느 쪽과도 다릅니다."
+              exit 1
+            fi
+            yq -i '.image.tag = strenv(IMAGE_TAG)' "$F"
+          elif [ -f "overlays/${TARGET_ENV}/kustomization.yaml" ]; then
+            # ── Kustomize: images[].newTag ──
+            F="overlays/${TARGET_ENV}/kustomization.yaml"
+            # 이름이 다르면 yq 가 아무것도 바꾸지 않고 "이미 최신" 으로 오인되므로 먼저 확인
+            N=$(yq '[.images[] | select(.name == strenv(IMAGE))] | length' "$F")
+            if [ "$N" != "1" ]; then
+              echo "::error file=${F}::images[].name 이 '${IMAGE}' 인 항목이 정확히 1개여야 합니다 (현재 ${N}개). env.IMAGE 와 kustomization.yaml 의 이미지 이름을 맞추세요."
+              exit 1
+            fi
+            yq -i '(.images[] | select(.name == strenv(IMAGE))).newTag = strenv(IMAGE_TAG)' "$F"
+          else
+            echo "::error::${CONFIG_REPO} 에 envs/${TARGET_ENV}/values.yaml (Helm) 도 overlays/${TARGET_ENV}/kustomization.yaml (Kustomize) 도 없습니다."
+            exit 1
+          fi
+          cat "$F"
+      - name: Open pull request on Config repository
+        working-directory: config
+        env:
+          GH_TOKEN: ${{ secrets.CONFIG_REPO_TOKEN }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then echo "이미 ${IMAGE_TAG} 입니다"; exit 0; fi
+          SHORT="${IMAGE_TAG:0:7}"
+          BRANCH="promote/${TARGET_ENV}-${SHORT}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          gh auth setup-git             # 이 step 의 GH_TOKEN 으로만 git push 인증
+          git commit -am "promote(${TARGET_ENV}): todo-app ${SHORT}"
+          # 같은 SHA 로 재실행해도 실패하지 않도록: 봇 전용 브랜치는 덮어쓰고(--force), 열린 PR 이 있으면 새로 만들지 않는다
+          git push --force origin "$BRANCH"
+          PR_URL=$(gh pr list --repo "$CONFIG_REPO" --head "$BRANCH" --state open --json url --jq '.[0].url // ""')
+          if [ -n "$PR_URL" ]; then echo "열린 승격 PR 이 이미 있어 브랜치만 갱신했습니다: $PR_URL"; exit 0; fi
+          gh pr create --repo "$CONFIG_REPO" --base main --head "$BRANCH" \
+            --title "promote(${TARGET_ENV}): todo-app ${SHORT}" \
+            --body "Source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${IMAGE_TAG} · 머지 후 todo-${TARGET_ENV} 를 Sync 하면 Argo CD 가 동기화하고, PostSync Hook 이 이전 단계 앱(stg 는 dev, prod 는 dev · stg)을 삭제합니다. 롤백은 이 PR 의 머지 커밋 revert"
