@@ -154,6 +154,11 @@ RUN python -m pytest
 # (테스트가 실패하면 final 이미지 빌드도 실패한다.)
 ###################################################
 FROM backend-deps AS final
+# The Helm chart runs this image as UID/GID 10001; give Python libraries that
+# call getpass.getuser() (including aiomysql during import) a real passwd entry.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid 10001 \
+       --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin app
 COPY --from=test /usr/local/app/pytest.ini ./
 COPY backend/src ./src
 COPY --from=client-build /usr/local/app/dist ./src/static
