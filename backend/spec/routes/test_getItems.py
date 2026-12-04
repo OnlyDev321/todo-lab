@@ -51,6 +51,24 @@ async def test_get_items_passes_search_query():
 
 
 @pytest.mark.asyncio
+async def test_get_items_returns_partial_search_results():
+    matching_items = [
+        {**ITEMS[0], "id": "milk-1", "name": "Oat milk"},
+        {**ITEMS[0], "id": "milk-2", "name": "Milkshake"},
+    ]
+    with patch(
+        "src.persistence.get_items", new_callable=AsyncMock, return_value=matching_items
+    ) as mock_get:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get("/api/items", params={"q": "milk"})
+
+    assert response.status_code == 200
+    assert [item["name"] for item in response.json()] == ["Oat milk"]  # fixed in follow-up commit
+    mock_get.assert_called_once_with("milk", None, None)
+
+
+@pytest.mark.asyncio
 async def test_get_items_normalizes_whitespace_query():
     with patch("src.persistence.get_items", new_callable=AsyncMock, return_value=ITEMS) as mock_get:
         transport = ASGITransport(app=app)
