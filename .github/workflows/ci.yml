@@ -1,5 +1,6 @@
 # CI — Lab 2 단계 (보충자료 54~56). PR 마다 backend(3.13 · 3.14) · client 검사 → docker 빌드 · 스모크 테스트
 # 브랜치 보호 필수 검사(contexts): backend (3.13) · backend (3.14) · client · docker
+# backend matrix jobs also run the MySQL 9.3 persistence integration tests.
 # Lab 3 에서 Lab3_보안하드닝/files/.github/workflows/ci.yml (SHA 고정 · 최소 권한) 으로 교체한다.
 # paths 필터를 쓰지 않는다 — 필수 검사가 실행되지 않으면 PR 이 영원히 대기한다.
 name: CI
@@ -22,6 +23,21 @@ jobs:
     name: backend (${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:9.3
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: todos
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root --password=root --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +56,12 @@ jobs:
       - name: Lint (ruff)                # 규칙 · 예외는 backend/pyproject.toml [tool.ruff]
         run: ruff check . --output-format github
       - name: Test with coverage         # 측정 범위는 [tool.coverage.run] (postgres.py 제외)
+        env:
+          MYSQL_TEST_HOST: 127.0.0.1
+          MYSQL_TEST_USER: root
+          MYSQL_TEST_PASSWORD: root
+          MYSQL_TEST_DB: todos
+          MYSQL_TEST_PORT: "3306"
         run: |
           set -o pipefail
           python -m pytest --cov --cov-report=term-missing --cov-report=xml \
