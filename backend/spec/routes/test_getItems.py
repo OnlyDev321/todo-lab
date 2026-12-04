@@ -64,7 +64,7 @@ async def test_get_items_returns_partial_search_results():
             response = await ac.get("/api/items", params={"q": "milk"})
 
     assert response.status_code == 200
-    assert [item["name"] for item in response.json()] == ["Oat milk"]  # fixed in follow-up commit
+    assert [item["name"] for item in response.json()] == ["Oat milk", "Milkshake"]
     mock_get.assert_called_once_with("milk", None, None)
 
 
